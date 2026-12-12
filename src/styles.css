@@ -819,13 +819,28 @@ select {
   place-items: center;
   padding: 18px;
 }
+
 .modal-card {
   background: #fff;
   border-radius: 13px;
   width: min(520px, 100%);
   padding: 20px;
   box-shadow: 0 20px 60px #10201830;
+
+  /* Allow long forms to scroll */
+  max-height: calc(100vh - 36px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+  scrollbar-width: thin;
 }
+
+@supports (height: 100dvh) {
+  .modal-card {
+    max-height: calc(100dvh - 36px);
+  }
+}
+
 .modal-head {
   display: flex;
   align-items: center;

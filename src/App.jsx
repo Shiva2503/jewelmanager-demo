@@ -114,6 +114,21 @@ const initialPayments = [
     enteredBy: "Office",
   },
 ];
+const initialItems = [
+  "General Stock",
+  "Earrings",
+  "Ring",
+  "Bracelet",
+  "Chain",
+  "Baby Ring",
+  "Necklace",
+  "Ear Bracelet",
+  "Ear Chain",
+  "Coin / Bar",
+  "Sacred Pendant",
+  "Bangle",
+  "Other",
+].map((name, index) => ({ id: `IT${index + 1}`, name, active: true }));
 const initialAreas = [
   "West Street",
   "Gandhi Road",
@@ -252,9 +267,16 @@ export default function App() {
         date: "2026-11-01",
         note: "Demo opening balance",
       },
-    ]),
+    ]).map((movement) => ({
+      ...movement,
+      itemId: movement.itemId || "IT1",
+      itemName: movement.itemName || "General stock",
+    })),
   );
   const [sales, setSales] = useState(() => readStore("jm_sales", []));
+  const [items, setItems] = useState(() => readStore("jm_items", initialItems));
+  const [orders, setOrders] = useState(() => readStore("jm_orders", []));
+  const [showOrderForm, setShowOrderForm] = useState(false);
   const [goldVariants, setGoldVariants] = useState(() =>
     readStore("jm_gold_variants", initialGoldVariants),
   );
@@ -316,6 +338,7 @@ export default function App() {
     ["gold", "Gold", Coins],
     ["silver", "Silver", Gem],
     ["sales", "Sales", ShoppingBag],
+    ["orders", "Orders", Package],
     ["reports", "Reports", TrendingUp],
   ];
   const navigate = (p) => {
@@ -399,33 +422,27 @@ export default function App() {
   function addStockMovement(e) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    const metal = f.get("metal"),
-      direction = "IN",
-      grams = Number(f.get("grams")),
-      purity = normalizePurity(f.get("purity"));
-    const current = stockMovements
-      .filter((m) => m.metal === metal && normalizePurity(m.purity) === purity)
-      .reduce(
-        (sum, m) =>
-          sum + (m.direction === "IN" ? Number(m.grams) : -Number(m.grams)),
-        0,
-      );
-    if (direction === "OUT" && grams > current) {
-      setNotice(
-        `Insufficient ${metal.toLowerCase()} ${purity} stock. Available: ${current.toFixed(3)} g.`,
-      );
+    const grams = Number(f.get("grams"));
+    const itemId = String(f.get("itemId") || "");
+    const item = items.find((x) => x.id === itemId);
+    if (!item || !Number.isFinite(grams) || grams <= 0) {
+      setNotice("Select an item and enter a valid weight.");
       return;
     }
     const movement = {
       id: `ST${Date.now()}`,
-      metal,
-      direction,
-      description: f.get("description").trim(),
-      purity,
+      metal: stockMetal,
+      direction: "IN",
+      itemId,
+      itemName: item.name,
+      description:
+        String(f.get("description") || "").trim() ||
+        `${item.name} stock inward`,
       grams,
-      rate: Number(f.get("rate") || 0),
       date: f.get("date"),
-      note: f.get("note").trim(),
+      huid: String(f.get("huid") || "").trim(),
+      meltingNo: String(f.get("meltingNo") || "").trim(),
+      note: String(f.get("note") || "").trim(),
     };
     persist(
       "jm_stock_movements",
@@ -433,50 +450,48 @@ export default function App() {
       setStockMovements,
     );
     setShowStockForm(false);
-    setNotice(`${metal} stock inward recorded.`);
+    setNotice(`${stockMetal} ${item.name} stock inward recorded.`);
   }
 
   function addStockAdjustment(e) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    const metal = adjustmentMetal;
     const direction = f.get("adjustmentType") === "increase" ? "IN" : "OUT";
+    const itemId = String(f.get("itemId") || "");
+    const item = items.find((x) => x.id === itemId);
     const grams = Number(f.get("grams"));
-    const purity = normalizePurity(f.get("purity"));
     const reason = String(f.get("reason") || "").trim();
     const current = stockMovements
-      .filter((m) => m.metal === metal && normalizePurity(m.purity) === purity)
+      .filter(
+        (m) => m.metal === adjustmentMetal && (m.itemId || "legacy") === itemId,
+      )
       .reduce(
         (sum, m) =>
           sum + (m.direction === "IN" ? Number(m.grams) : -Number(m.grams)),
         0,
       );
-
-    if (!Number.isFinite(grams) || grams <= 0) {
-      setNotice("Enter a valid adjustment weight.");
-      return;
-    }
-    if (!reason) {
-      setNotice("Please enter a reason for the stock adjustment.");
+    if (!item || !Number.isFinite(grams) || grams <= 0 || !reason) {
+      setNotice("Select an item, enter a valid weight and provide a reason.");
       return;
     }
     if (direction === "OUT" && grams > current) {
       setNotice(
-        `Cannot reduce more than available ${metal} ${purity} stock (${current.toFixed(3)} g).`,
+        `Cannot reduce more than available ${item.name} stock (${current.toFixed(3)} g).`,
       );
       return;
     }
-
     const movement = {
       id: `ADJ${Date.now()}`,
-      metal,
+      metal: adjustmentMetal,
       direction,
       description: `Stock adjustment - ${direction === "IN" ? "Increase" : "Decrease"}`,
-      purity,
+      itemId,
+      itemName: item.name,
       grams,
-      rate: 0,
       date: f.get("date"),
       note: reason,
+      huid: "",
+      meltingNo: "",
     };
     persist(
       "jm_stock_movements",
@@ -485,7 +500,7 @@ export default function App() {
     );
     setShowAdjustmentForm(false);
     setNotice(
-      `${metal} stock adjustment saved: ${direction === "IN" ? "+" : "−"}${grams.toFixed(3)} g (${purity}).`,
+      `${adjustmentMetal} ${item.name} adjustment saved: ${direction === "IN" ? "+" : "−"}${grams.toFixed(3)} g.`,
     );
   }
 
@@ -496,20 +511,34 @@ export default function App() {
     const customerId = customerType === "existing" ? f.get("customerId") : "";
     const walkInName = String(f.get("walkInName") || "").trim();
     const walkInPhone = String(f.get("walkInPhone") || "").trim();
-    const metal = f.get("metal"),
-      grams = Number(f.get("grams")),
-      purity = normalizePurity(f.get("purity"));
-    const currentStock = stockMovements
-      .filter((m) => m.metal === metal && normalizePurity(m.purity) === purity)
+    const metal = String(f.get("metal") || "Gold");
+    const itemId = String(f.get("itemId") || "");
+    const item = items.find((x) => x.id === itemId);
+    const batchId = String(f.get("batchId") || "");
+    const grams = Number(f.get("grams"));
+    const batch = stockMovements.find(
+      (m) => m.id === batchId && m.direction === "IN",
+    );
+    const availableStock = stockMovements
+      .filter((m) => m.metal === metal && (m.itemId || "legacy") === itemId)
       .reduce(
         (sum, m) =>
           sum + (m.direction === "IN" ? Number(m.grams) : -Number(m.grams)),
         0,
       );
+    const batchBalance = batch
+      ? stockMovements
+          .filter((m) => m.id === batch.id || m.batchId === batch.id)
+          .reduce(
+            (sum, m) =>
+              sum + (m.direction === "IN" ? Number(m.grams) : -Number(m.grams)),
+            0,
+          )
+      : availableStock;
     const chitBalance = customerId ? customerTotals[customerId] || 0 : 0;
-    const amount = Number(f.get("amount")),
-      chitUsed =
-        customerType === "existing" ? Number(f.get("chitUsed") || 0) : 0;
+    const amount = Number(f.get("amount"));
+    const chitUsed =
+      customerType === "existing" ? Number(f.get("chitUsed") || 0) : 0;
     if (
       customerType === "existing" &&
       !customers.some((c) => c.id === customerId && c.status === "Active")
@@ -521,13 +550,13 @@ export default function App() {
       setNotice("Enter the walk-in customer's name.");
       return;
     }
-    if (grams <= 0 || amount <= 0) {
-      setNotice("Enter valid sale weight and amount.");
+    if (!item || grams <= 0 || amount <= 0) {
+      setNotice("Select an item and enter valid sale weight and amount.");
       return;
     }
-    if (grams > currentStock) {
+    if (grams > availableStock || (batch && grams > batchBalance)) {
       setNotice(
-        `Insufficient ${metal.toLowerCase()} stock. Available: ${currentStock.toFixed(3)} g.`,
+        `Insufficient ${metal.toLowerCase()} ${item.name} stock. Available: ${(batch ? batchBalance : availableStock).toFixed(3)} g.`,
       );
       return;
     }
@@ -552,27 +581,32 @@ export default function App() {
           : walkInPhone,
       date: f.get("date"),
       metal,
-      item: f.get("item").trim(),
-      category: f.get("category"),
-      purity,
+      item: item.name,
+      itemId,
+      category: item.name,
       grams,
-      rate: Number(f.get("rate") || 0),
       amount,
       chitUsed,
       otherPayment: amount - chitUsed,
       mode: f.get("mode"),
-      note: f.get("note").trim(),
+      note: String(f.get("note") || "").trim(),
+      batchId,
+      huid: batch?.huid || "",
+      meltingNo: batch?.meltingNo || "",
     };
     const movement = {
       id: `ST${Date.now()}-SALE`,
       metal,
       direction: "OUT",
+      itemId,
+      itemName: item.name,
+      batchId: batch?.id || "",
       description: `Sale ${sale.saleNo} · ${sale.item}`,
-      purity: sale.purity,
       grams,
-      rate: sale.rate,
       date: sale.date,
       note: `Customer ${sale.customerName}; sale ${sale.saleNo}`,
+      huid: batch?.huid || "",
+      meltingNo: batch?.meltingNo || "",
     };
     persist("jm_sales", [...sales, sale], setSales);
     persist(
@@ -586,6 +620,48 @@ export default function App() {
       `Sale ${sale.saleNo} saved. Stock reduced and chit balance adjusted by ${money(chitUsed)}.`,
     );
     navigate("sales");
+  }
+
+  function addItem(name) {
+    const clean = String(name || "").trim();
+    if (!clean) return;
+    if (items.some((x) => x.name.toLowerCase() === clean.toLowerCase())) {
+      setNotice("This item already exists.");
+      return;
+    }
+    persist(
+      "jm_items",
+      [...items, { id: `IT${Date.now()}`, name: clean, active: true }],
+      setItems,
+    );
+    setNotice(`${clean} added to item list.`);
+  }
+
+  function addOrder(e) {
+    e.preventDefault();
+    const f = new FormData(e.currentTarget);
+    const order = {
+      id: `ORD${Date.now()}`,
+      orderNo: `O-${String(orders.length + 1).padStart(4, "0")}`,
+      customerName: String(f.get("customerName") || "").trim(),
+      vendorName: String(f.get("vendorName") || "").trim(),
+      description: String(f.get("description") || "").trim(),
+      dueDate: f.get("dueDate"),
+      status: "Pending",
+      createdAt: today(),
+    };
+    if (
+      !order.customerName ||
+      !order.vendorName ||
+      !order.description ||
+      !order.dueDate
+    ) {
+      setNotice("Complete all order details.");
+      return;
+    }
+    persist("jm_orders", [...orders, order], setOrders);
+    setShowOrderForm(false);
+    setNotice(`${order.orderNo} saved.`);
   }
 
   function saveGoldVariant(e) {
@@ -720,7 +796,7 @@ export default function App() {
         <div className="shop-switch">
           <div className="shop-avatar">S</div>
           <div className="min-w-0">
-            <div className="shop-name">Sorna Jewellers</div>
+            <div className="shop-name">Sorna Lakshmi Jewellers</div>
             <div className="shop-caption">Demo workspace</div>
           </div>
           <span className="demo-dot" />
@@ -788,6 +864,17 @@ export default function App() {
             <ShoppingBag size={18} />
             <span>{t("sales")}</span>
             {page === "sales" && (
+              <ChevronRight size={15} className="nav-chevron" />
+            )}
+          </button>
+          <div className="nav-group-label">ORDERS</div>
+          <button
+            className={`nav-link ${page === "orders" ? "active" : ""}`}
+            onClick={() => navigate("orders")}
+          >
+            <Package size={18} />
+            <span>Orders</span>
+            {page === "orders" && (
               <ChevronRight size={15} className="nav-chevron" />
             )}
           </button>
@@ -945,6 +1032,8 @@ export default function App() {
                 (m) => m.metal === (page === "gold" ? "Gold" : "Silver"),
               )}
               variants={page === "gold" ? goldVariants : silverVariants}
+              items={items}
+              onAddItem={addItem}
               onAdd={(metal) => {
                 setStockMetal(metal);
                 setShowStockForm(true);
@@ -980,6 +1069,18 @@ export default function App() {
               sales={sales}
               customers={customers}
               onAdd={() => setShowSaleForm(true)}
+            />
+          )}
+          {page === "orders" && (
+            <OrdersPage
+              orders={orders}
+              onAdd={() => setShowOrderForm(true)}
+              onStatusChange={(id, status) => {
+                const next = orders.map((o) =>
+                  o.id === id ? { ...o, status } : o,
+                );
+                persist("jm_orders", next, setOrders);
+              }}
             />
           )}
           {page === "reports" && (
@@ -1083,10 +1184,7 @@ export default function App() {
         >
           <StockForm
             metal={stockMetal}
-            variants={(stockMetal === "Gold"
-              ? goldVariants
-              : silverVariants
-            ).filter((v) => v.active)}
+            items={items.filter((x) => x.active)}
             onSubmit={addStockMovement}
             onCancel={() => setShowStockForm(false)}
           />
@@ -1099,10 +1197,7 @@ export default function App() {
         >
           <StockAdjustmentForm
             metal={adjustmentMetal}
-            variants={(adjustmentMetal === "Gold"
-              ? goldVariants
-              : silverVariants
-            ).filter((v) => v.active)}
+            items={items.filter((x) => x.active)}
             movements={stockMovements}
             onSubmit={addStockAdjustment}
             onCancel={() => setShowAdjustmentForm(false)}
@@ -1118,10 +1213,21 @@ export default function App() {
             customers={customers}
             balances={customerTotals}
             stockMovements={stockMovements}
-            goldVariants={goldVariants}
-            silverVariants={silverVariants}
+            items={items.filter((x) => x.active)}
             onSubmit={addSale}
             onCancel={() => setShowSaleForm(false)}
+          />
+        </Modal>
+      )}
+      {showOrderForm && (
+        <Modal
+          title="Create customer order"
+          onClose={() => setShowOrderForm(false)}
+        >
+          <OrderForm
+            customers={customers}
+            onSubmit={addOrder}
+            onCancel={() => setShowOrderForm(false)}
           />
         </Modal>
       )}
@@ -1208,7 +1314,7 @@ function Dashboard({
         <div>
           <div className="eyebrow">OVERVIEW</div>
           <h2>
-            Good morning, Admin <span>✦</span>
+            Welcome, Admin <span>✦</span>
           </h2>
           <p>Your collection, inventory and jewellery sales at a glance.</p>
         </div>
@@ -1782,10 +1888,29 @@ function InventoryPage({
   metal,
   movements,
   variants,
+  items,
+  onAddItem,
   onAdd,
   onAdjust,
-  onManageVariants,
 }) {
+  const [newItem, setNewItem] = useState("");
+  const rows = items.map((item) => {
+    const matching = movements.filter(
+      (m) => (m.itemId || "legacy") === item.id,
+    );
+    const stock = matching.reduce(
+      (sum, m) =>
+        sum + (m.direction === "IN" ? Number(m.grams) : -Number(m.grams)),
+      0,
+    );
+    const inward = matching
+      .filter((m) => m.direction === "IN")
+      .reduce((s, m) => s + Number(m.grams), 0);
+    const outward = matching
+      .filter((m) => m.direction === "OUT")
+      .reduce((s, m) => s + Number(m.grams), 0);
+    return { ...item, stock, inward, outward };
+  });
   const balance = movements.reduce(
     (sum, m) =>
       sum + (m.direction === "IN" ? Number(m.grams) : -Number(m.grams)),
@@ -1797,26 +1922,12 @@ function InventoryPage({
   const outward = movements
     .filter((m) => m.direction === "OUT")
     .reduce((s, m) => s + Number(m.grams), 0);
-  const variantRows = variants.map((v) => {
-    const matching = movements.filter(
-      (m) => normalizePurity(m.purity) === normalizePurity(v.purity),
-    );
-    const stock = matching.reduce(
-      (sum, m) =>
-        sum + (m.direction === "IN" ? Number(m.grams) : -Number(m.grams)),
-      0,
-    );
-    return { ...v, stock };
-  });
   return (
     <>
       <div className="page-intro">
         <div>
           <h2>{metal} stock movement</h2>
-          <p>
-            View available stock by purity and track every inward and outward
-            movement.
-          </p>
+          <p>Track stock by jewellery item, batch reference and weight.</p>
         </div>
         <div className="inventory-actions">
           <button className="btn btn-primary" onClick={() => onAdd(metal)}>
@@ -1831,7 +1942,7 @@ function InventoryPage({
         <div className="summary-card">
           <span>Available {metal}</span>
           <strong>{balance.toFixed(3)} g</strong>
-          <small>Current stock across all variants</small>
+          <small>Current total item stock</small>
         </div>
         <div className="summary-card">
           <span>Total inward</span>
@@ -1844,77 +1955,92 @@ function InventoryPage({
           <small>Sales and stock reductions</small>
         </div>
       </div>
-      <section className="panel variant-panel">
+      <section className="panel">
         <div className="panel-head">
           <div>
-            <h3>Available {metal} stock</h3>
-            <p>Current balance for each configured purity variant.</p>
+            <h3>{metal} item stock</h3>
+            <p>Available weight for each jewellery item.</p>
           </div>
-          <span className="result-count">{variantRows.length} variants</span>
+          <span className="result-count">{items.length} items</span>
         </div>
         <div className="table-responsive">
           <table className="table data-table">
             <thead>
               <tr>
-                <th>Variant</th>
-                <th>Purity</th>
-                <th>Karat / grade</th>
+                <th>Item</th>
                 <th>Available stock</th>
-                <th>Stock alert</th>
+                <th>Inward</th>
+                <th>Outward</th>
                 <th>Status</th>
               </tr>
             </thead>
             <tbody>
-              {variantRows.map((v) => (
+              {rows.map((v) => (
                 <tr key={v.id}>
                   <td>
                     <b>{v.name}</b>
                   </td>
-                  <td>
-                    <span className="purity-chip">{v.purity}</span>
-                  </td>
-                  <td>{v.karat}</td>
                   <td className="amount-cell">{v.stock.toFixed(3)} g</td>
-                  <td>
-                    {v.alertGrams} g{" "}
-                    {v.stock <= Number(v.alertGrams) && (
-                      <span className="status closed ms-1">Low</span>
-                    )}
-                  </td>
+                  <td>{v.inward.toFixed(3)} g</td>
+                  <td className="out-amount">{v.outward.toFixed(3)} g</td>
                   <td>
                     <span
-                      className={`status ${v.active ? "active" : "closed"}`}
+                      className={`status ${v.stock > 0 ? "active" : "closed"}`}
                     >
-                      {v.active ? "Active" : "Inactive"}
+                      {v.stock > 0 ? "In stock" : "No stock"}
                     </span>
                   </td>
                 </tr>
               ))}
-              {!variantRows.length && (
-                <tr>
-                  <td colSpan="6" className="empty-state">
-                    No variants configured yet.
-                  </td>
-                </tr>
-              )}
             </tbody>
           </table>
         </div>
-        <div className="variant-footer">
-          <span>Need to add or edit purity options?</span>
-          <button
-            className="text-action"
-            onClick={() => onManageVariants(metal)}
-          >
-            <Plus size={14} /> Manage {metal} variants
+      </section>
+      <section className="panel">
+        <div className="panel-head">
+          <div>
+            <h3>Manage jewellery items</h3>
+            <p>
+              Add an item once and use it in both Gold and Silver inward and
+              Sales.
+            </p>
+          </div>
+        </div>
+        <form
+          className="d-flex gap-2 flex-wrap"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onAddItem(newItem);
+            setNewItem("");
+          }}
+        >
+          <input
+            className="form-control"
+            style={{ maxWidth: 360 }}
+            value={newItem}
+            onChange={(e) => setNewItem(e.target.value)}
+            placeholder="e.g. Nose pin, Pendant, Waist chain"
+          />
+          <button className="btn btn-primary" type="submit">
+            <Plus size={16} /> Add item
           </button>
+        </form>
+        <div className="d-flex gap-2 flex-wrap mt-3">
+          {items.map((x) => (
+            <span className="purity-chip" key={x.id}>
+              {x.name}
+            </span>
+          ))}
         </div>
       </section>
       <section className="panel">
         <div className="panel-head">
           <div>
             <h3>Recent {metal.toLowerCase()} stock movements</h3>
-            <p>Inward and outward transaction history.</p>
+            <p>
+              Inward and outward transaction history, including HUID and Melting
+              No.
+            </p>
           </div>
           <span className="result-count">{movements.length} movements</span>
         </div>
@@ -1924,10 +2050,11 @@ function InventoryPage({
               <tr>
                 <th>Date</th>
                 <th>Movement</th>
-                <th>Description</th>
-                <th>Purity</th>
+                <th>Item</th>
+                <th>HUID</th>
+                <th>Melting No.</th>
                 <th>Weight</th>
-                <th>Rate / g</th>
+                <th>Description</th>
               </tr>
             </thead>
             <tbody>
@@ -1943,11 +2070,9 @@ function InventoryPage({
                         {m.direction}
                       </span>
                     </td>
-                    <td>
-                      {m.description}
-                      <small className="cell-sub">{m.note}</small>
-                    </td>
-                    <td>{normalizePurity(m.purity)}</td>
+                    <td>{m.itemName || "General stock"}</td>
+                    <td>{m.huid || "—"}</td>
+                    <td>{m.meltingNo || "—"}</td>
                     <td
                       className={
                         m.direction === "IN" ? "amount-cell" : "out-amount"
@@ -1956,12 +2081,15 @@ function InventoryPage({
                       {m.direction === "IN" ? "+" : "−"}
                       {Number(m.grams).toFixed(3)} g
                     </td>
-                    <td>{money(m.rate)}</td>
+                    <td>
+                      {m.description}
+                      <small className="cell-sub">{m.note}</small>
+                    </td>
                   </tr>
                 ))}
               {!movements.length && (
                 <tr>
-                  <td colSpan="6" className="empty-state">
+                  <td colSpan="7" className="empty-state">
                     No stock movements yet.
                   </td>
                 </tr>
@@ -1970,10 +2098,6 @@ function InventoryPage({
           </table>
         </div>
       </section>
-      <p className="form-hint mt-3">
-        Stock is tracked by metal and purity variant. Individual jewellery piece
-        / SKU tracking can be added as a later phase.
-      </p>
     </>
   );
 }
@@ -2159,48 +2283,42 @@ function GoldVariantForm({ variant, metal, onSubmit, onCancel }) {
   );
 }
 
-function StockForm({ metal, variants, onSubmit, onCancel }) {
+function StockForm({ metal, items, onSubmit, onCancel }) {
   return (
     <form onSubmit={onSubmit} className="form-grid">
       <div>
         <label className="form-label">Metal</label>
-        <select name="metal" className="form-select" defaultValue={metal}>
-          <option>Gold</option>
-          <option>Silver</option>
+        <input className="form-control" value={metal} readOnly />
+      </div>
+      <div>
+        <label className="form-label">Jewellery item</label>
+        <select name="itemId" className="form-select" required>
+          {items.map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.name}
+            </option>
+          ))}
         </select>
       </div>
       <Field
         label="Vendor / Description"
         name="description"
-        placeholder="e.g. Gold purchase from vendor"
-        required
+        placeholder="e.g. Purchase from vendor"
       />
-      <div>
-        <label className="form-label">Purity / Variant</label>
-        <select name="purity" className="form-select" required>
-          {variants.map((v) => (
-            <option key={v.id} value={v.purity}>
-              {v.name} · {v.purity}
-            </option>
-          ))}
-        </select>
-      </div>
       <Field
         label="Weight (grams)"
         name="grams"
         type="number"
         min="0.001"
         step="any"
-        placeholder="e.g. 2 or 2.125"
+        placeholder="e.g. 2.125"
         required
       />
+      <Field label="HUID (optional)" name="huid" placeholder="Enter HUID" />
       <Field
-        label="Rate per gram (₹)"
-        name="rate"
-        type="number"
-        min="0"
-        step="any"
-        placeholder="Optional"
+        label="M.no. / Melting No. (optional)"
+        name="meltingNo"
+        placeholder="Enter melting number"
       />
       <Field
         label="Date"
@@ -2218,8 +2336,8 @@ function StockForm({ metal, variants, onSubmit, onCancel }) {
         />
       </div>
       <div className="form-hint full-field">
-        This records stock inward. Customer sales automatically create stock
-        outward entries.
+        Stock inward is recorded under the selected metal and item. HUID and
+        Melting No. are saved with this inward batch.
       </div>
       <div className="form-actions">
         <button type="button" className="btn btn-light" onClick={onCancel}>
@@ -2231,27 +2349,16 @@ function StockForm({ metal, variants, onSubmit, onCancel }) {
   );
 }
 
-function StockAdjustmentForm({
-  metal,
-  variants,
-  movements,
-  onSubmit,
-  onCancel,
-}) {
-  const [purity, setPurity] = useState(variants[0]?.purity || "");
+function StockAdjustmentForm({ metal, items, movements, onSubmit, onCancel }) {
+  const [itemId, setItemId] = useState(items[0]?.id || "");
   const [adjustmentType, setAdjustmentType] = useState("increase");
   const available = movements
-    .filter(
-      (m) =>
-        m.metal === metal &&
-        normalizePurity(m.purity) === normalizePurity(purity),
-    )
+    .filter((m) => m.metal === metal && (m.itemId || "legacy") === itemId)
     .reduce(
       (sum, m) =>
         sum + (m.direction === "IN" ? Number(m.grams) : -Number(m.grams)),
       0,
     );
-
   return (
     <form onSubmit={onSubmit} className="form-grid">
       <div className="full-field">
@@ -2262,12 +2369,8 @@ function StockAdjustmentForm({
           value={adjustmentType}
           onChange={(e) => setAdjustmentType(e.target.value)}
         >
-          <option value="increase">
-            Increase stock (physical stock is higher)
-          </option>
-          <option value="decrease">
-            Decrease stock (physical stock is lower)
-          </option>
+          <option value="increase">Increase stock</option>
+          <option value="decrease">Decrease stock</option>
         </select>
       </div>
       <div>
@@ -2275,17 +2378,17 @@ function StockAdjustmentForm({
         <input className="form-control" value={metal} readOnly />
       </div>
       <div>
-        <label className="form-label">Purity / Variant</label>
+        <label className="form-label">Jewellery item</label>
         <select
-          name="purity"
+          name="itemId"
           className="form-select"
-          value={purity}
-          onChange={(e) => setPurity(e.target.value)}
+          value={itemId}
+          onChange={(e) => setItemId(e.target.value)}
           required
         >
-          {variants.map((v) => (
-            <option key={v.id} value={v.purity}>
-              {v.name} · {v.purity}
+          {items.map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.name}
             </option>
           ))}
         </select>
@@ -2304,7 +2407,6 @@ function StockAdjustmentForm({
         type="number"
         min="0.001"
         step="any"
-        placeholder="e.g. 1.250"
         required
       />
       <Field
@@ -2325,8 +2427,8 @@ function StockAdjustmentForm({
       </div>
       <div className="form-hint full-field">
         {adjustmentType === "increase"
-          ? "This adds the entered weight to the selected purity balance."
-          : "This subtracts the entered weight. The adjustment cannot make stock negative."}
+          ? "This adds weight to the selected item."
+          : "This subtracts weight. Stock cannot become negative."}
       </div>
       <div className="form-actions">
         <button type="button" className="btn btn-light" onClick={onCancel}>
@@ -2342,8 +2444,7 @@ function SaleForm({
   customers,
   balances,
   stockMovements,
-  goldVariants,
-  silverVariants,
+  items,
   onSubmit,
   onCancel,
 }) {
@@ -2351,26 +2452,35 @@ function SaleForm({
   const [area, setArea] = useState("");
   const [customerId, setCustomerId] = useState("");
   const [metal, setMetal] = useState("Gold");
-  const [purity, setPurity] = useState("916");
-  const available = customers.filter(
+  const [itemId, setItemId] = useState(items[0]?.id || "");
+  const [batchId, setBatchId] = useState("");
+  const [saleWeight, setSaleWeight] = useState("");
+  const availableCustomers = customers.filter(
     (c) => c.status === "Active" && c.area === area,
   );
-  const variants = (metal === "Gold" ? goldVariants : silverVariants).filter(
-    (v) => v.active,
+  const selectedItem = items.find((x) => x.id === itemId);
+  const matchingMovements = stockMovements.filter(
+    (m) => m.metal === metal && (m.itemId || "legacy") === itemId,
   );
-  const selectedVariant =
-    variants.find((v) => v.purity === purity) || variants[0];
-  const stock = stockMovements
-    .filter(
-      (m) =>
-        m.metal === metal &&
-        normalizePurity(m.purity) ===
-          normalizePurity(selectedVariant?.purity || ""),
-    )
-    .reduce(
-      (s, m) => s + (m.direction === "IN" ? Number(m.grams) : -Number(m.grams)),
-      0,
-    );
+  const stock = matchingMovements.reduce(
+    (sum, m) =>
+      sum + (m.direction === "IN" ? Number(m.grams) : -Number(m.grams)),
+    0,
+  );
+  const batches = matchingMovements
+    .filter((m) => m.direction === "IN" && (m.huid || m.meltingNo))
+    .map((m) => ({
+      ...m,
+      remaining: stockMovements
+        .filter((x) => x.id === m.id || x.batchId === m.id)
+        .reduce(
+          (sum, x) =>
+            sum + (x.direction === "IN" ? Number(x.grams) : -Number(x.grams)),
+          0,
+        ),
+    }))
+    .filter((m) => m.remaining > 0);
+  const selectedBatch = batches.find((x) => x.id === batchId);
   const balance = balances[customerId] || 0;
   function changeArea(value) {
     setArea(value);
@@ -2429,9 +2539,7 @@ function SaleForm({
               ]
                 .sort()
                 .map((a) => (
-                  <option key={a} value={a}>
-                    {a}
-                  </option>
+                  <option key={a}>{a}</option>
                 ))}
             </select>
           </div>
@@ -2446,7 +2554,7 @@ function SaleForm({
               disabled={!area}
             >
               <option value="">Select customer</option>
-              {available.map((c) => (
+              {availableCustomers.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name} · {c.id}
                 </option>
@@ -2476,10 +2584,6 @@ function SaleForm({
             placeholder="10-digit mobile number"
             pattern="[0-9]{10}"
           />
-          <div className="full-field form-hint">
-            Walk-in sales do not create a chit account or affect collection
-            balances.
-          </div>
         </>
       )}
       <div>
@@ -2490,73 +2594,93 @@ function SaleForm({
           value={metal}
           onChange={(e) => {
             setMetal(e.target.value);
-            setPurity(
-              (e.target.value === "Gold" ? goldVariants : silverVariants).find(
-                (v) => v.active,
-              )?.purity || "",
-            );
+            setBatchId("");
+            setSaleWeight("");
           }}
         >
           <option>Gold</option>
           <option>Silver</option>
         </select>
         <small className="cell-sub">
-          Available stock: {stock.toFixed(3)} g
+          Available {selectedItem?.name || "item"}: {stock.toFixed(3)} g
         </small>
       </div>
       <div>
-        <label className="form-label">Jewellery category</label>
-        <select name="category" className="form-select">
-          <option>Chain</option>
-          <option>Ring</option>
-          <option>Bangle</option>
-          <option>Necklace</option>
-          <option>Earring</option>
-          <option>Bracelet</option>
-          <option>Anklet</option>
-          <option>Coin / Bar</option>
-          <option>Other</option>
-        </select>
-      </div>
-      <Field
-        label="Item description"
-        name="item"
-        placeholder="e.g. Gold chain"
-        required
-      />
-      <div>
-        <label className="form-label">Purity / Variant</label>
+        <label className="form-label">Jewellery item</label>
         <select
-          name="purity"
+          name="itemId"
           className="form-select"
-          value={selectedVariant?.purity || ""}
-          onChange={(e) => setPurity(e.target.value)}
+          value={itemId}
+          onChange={(e) => {
+            setItemId(e.target.value);
+            setBatchId("");
+            setSaleWeight("");
+          }}
           required
         >
-          {variants.map((v) => (
-            <option key={v.id} value={v.purity}>
-              {v.name} · {v.purity}
+          {items.map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.name}
             </option>
           ))}
         </select>
       </div>
-      <Field
-        label="Weight (grams)"
-        name="grams"
-        type="number"
-        min="0.001"
-        step="any"
-        placeholder="e.g. 2 or 2.125"
-        required
-      />
-      <Field
-        label="Rate per gram (₹)"
-        name="rate"
-        type="number"
-        min="0"
-        step="any"
-        placeholder="Rate"
-      />
+      <div className="full-field">
+        <label className="form-label">
+          Inward batch / HUID / Melting No. (optional)
+        </label>
+        <select
+          name="batchId"
+          className="form-select"
+          value={batchId}
+          onChange={(e) => {
+            const id = e.target.value;
+            setBatchId(id);
+
+            const batch = batches.find((b) => b.id === id);
+
+            setSaleWeight(batch ? batch.remaining.toFixed(3) : "");
+          }}
+        >
+          <option value="">Use overall item stock (no batch link)</option>
+          {batches.map((b) => (
+            <option key={b.id} value={b.id}>
+              {[
+                b.huid && `HUID ${b.huid}`,
+                b.meltingNo && `M.no. ${b.meltingNo}`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}{" "}
+              — {b.remaining.toFixed(3)} g available
+            </option>
+          ))}
+        </select>
+        {selectedBatch && (
+          <small className="cell-sub">
+            This sale will be linked to the selected inward batch.
+          </small>
+        )}
+      </div>
+      <div>
+        <label className="form-label">Weight (grams)</label>
+        <input
+          className="form-control"
+          name="grams"
+          type="number"
+          min="0.001"
+          max={selectedBatch?.remaining}
+          step="any"
+          placeholder="e.g. 2.125"
+          value={saleWeight}
+          onChange={(e) => setSaleWeight(e.target.value)}
+          required
+        />
+        {selectedBatch && (
+          <small className="cell-sub">
+            Available in selected batch: {selectedBatch.remaining.toFixed(3)} g
+          </small>
+        )}
+      </div>
       <Field
         label="Sale total (₹)"
         name="amount"
@@ -2604,8 +2728,8 @@ function SaleForm({
         />
       </div>
       <div className="form-hint full-field">
-        Every sale automatically reduces stock. Chit redemption is recorded only
-        for an existing chit customer.
+        Sale reduces stock for the selected item. Batch selection is optional;
+        when selected, HUID and Melting No. are linked to the sale.
       </div>
       <div className="form-actions">
         <button type="button" className="btn btn-light" onClick={onCancel}>
@@ -2616,6 +2740,7 @@ function SaleForm({
     </form>
   );
 }
+
 function SalesPage({ sales, customers, onAdd }) {
   const total = sales.reduce((s, x) => s + Number(x.amount), 0);
   const redeemed = sales.reduce((s, x) => s + Number(x.chitUsed || 0), 0);
@@ -2668,6 +2793,8 @@ function SalesPage({ sales, customers, onAdd }) {
                 <th>Item / Category</th>
                 <th>Metal</th>
                 <th>Weight</th>
+                <th>HUID</th>
+                <th>Melting No.</th>
                 <th>Sale total</th>
                 <th>Chit used</th>
               </tr>
@@ -2695,17 +2822,17 @@ function SalesPage({ sales, customers, onAdd }) {
                         {s.category || "Jewellery"}
                       </small>
                     </td>
-                    <td>
-                      {s.metal} · {s.purity}
-                    </td>
+                    <td>{s.metal}</td>
                     <td>{Number(s.grams).toFixed(3)} g</td>
+                    <td>{s.huid || "—"}</td>
+                    <td>{s.meltingNo || "—"}</td>
                     <td className="amount-cell">{money(s.amount)}</td>
                     <td>{money(s.chitUsed)}</td>
                   </tr>
                 ))}
               {!sales.length && (
                 <tr>
-                  <td colSpan="8" className="empty-state">
+                  <td colSpan="10" className="empty-state">
                     No sales yet. Create a demo sale to see how stock and chit
                     balance connect.
                   </td>
@@ -2719,26 +2846,153 @@ function SalesPage({ sales, customers, onAdd }) {
   );
 }
 
+function OrderForm({ customers, onSubmit, onCancel }) {
+  return (
+    <form onSubmit={onSubmit} className="form-grid">
+      <Field
+        label="Customer name"
+        name="customerName"
+        placeholder="Customer name"
+        required
+      />
+      <Field
+        label="Vendor name"
+        name="vendorName"
+        placeholder="Vendor / artisan name"
+        required
+      />
+      <div className="full-field">
+        <label className="form-label">Order description</label>
+        <textarea
+          className="form-control"
+          name="description"
+          rows="3"
+          placeholder="Describe the custom jewellery, size, design, weight expectation, etc."
+          required
+        />
+      </div>
+      <Field
+        label="Due date"
+        name="dueDate"
+        type="date"
+        defaultValue={today()}
+        required
+      />
+      <div className="form-actions">
+        <button type="button" className="btn btn-light" onClick={onCancel}>
+          Cancel
+        </button>
+        <button className="btn btn-primary">Save order</button>
+      </div>
+    </form>
+  );
+}
+
+function OrdersPage({ orders, onAdd, onStatusChange }) {
+  const pending = orders.filter((o) => o.status !== "Completed").length;
+  return (
+    <>
+      <div className="page-intro">
+        <div>
+          <h2>Customer orders</h2>
+          <p>
+            Track customised jewellery orders sent to vendors and monitor their
+            due dates.
+          </p>
+        </div>
+        <button className="btn btn-primary" onClick={onAdd}>
+          <Plus size={17} /> New order
+        </button>
+      </div>
+      <div className="statement-summary">
+        <div className="summary-card">
+          <span>Total orders</span>
+          <strong>{orders.length}</strong>
+        </div>
+        <div className="summary-card">
+          <span>Pending orders</span>
+          <strong>{pending}</strong>
+        </div>
+        <div className="summary-card">
+          <span>Completed orders</span>
+          <strong>{orders.length - pending}</strong>
+        </div>
+      </div>
+      <section className="panel">
+        <div className="panel-head">
+          <div>
+            <h3>Order register</h3>
+            <p>
+              Customer requirements, assigned vendor and delivery commitment.
+            </p>
+          </div>
+          <span className="result-count">{orders.length} orders</span>
+        </div>
+        <div className="table-responsive">
+          <table className="table data-table">
+            <thead>
+              <tr>
+                <th>Order No.</th>
+                <th>Customer</th>
+                <th>Vendor</th>
+                <th>Description</th>
+                <th>Due date</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...orders]
+                .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+                .map((o) => (
+                  <tr key={o.id}>
+                    <td>
+                      <b>{o.orderNo}</b>
+                    </td>
+                    <td>{o.customerName}</td>
+                    <td>{o.vendorName}</td>
+                    <td>{o.description}</td>
+                    <td>{o.dueDate}</td>
+                    <td>
+                      <span
+                        className={`status ${o.status === "Completed" ? "active" : "closed"}`}
+                      >
+                        {o.status}
+                      </span>
+                    </td>
+                    <td>
+                      <button
+                        className="view-btn"
+                        disabled={o.status === "Completed"}
+                        onClick={() => onStatusChange(o.id, "Completed")}
+                      >
+                        Mark completed
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              {!orders.length && (
+                <tr>
+                  <td colSpan="7" className="empty-state">
+                    No orders recorded yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </>
+  );
+}
+
 function ReportsPage({ customers, payments, sales, stockMovements }) {
-  const availableMonths = [
-    ...new Set(
-      [
-        ...payments.map((p) => p.date?.slice(0, 7)),
-        ...sales.map((s) => s.date?.slice(0, 7)),
-      ].filter(Boolean),
-    ),
-  ]
-    .sort()
-    .reverse();
-  const [selectedMonth, setSelectedMonth] = useState("all");
-  const filteredPayments =
-    selectedMonth === "all"
-      ? payments
-      : payments.filter((p) => p.date?.startsWith(selectedMonth));
-  const filteredSales =
-    selectedMonth === "all"
-      ? sales
-      : sales.filter((s) => s.date?.startsWith(selectedMonth));
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const inRange = (date) =>
+    (!fromDate || date >= fromDate) && (!toDate || date <= toDate);
+  const filteredPayments = payments.filter((p) => inRange(p.date || ""));
+  const filteredSales = sales.filter((s) => inRange(s.date || ""));
   const collected = filteredPayments.reduce(
     (sum, p) => sum + Number(p.amount),
     0,
@@ -2762,37 +3016,6 @@ function ReportsPage({ customers, payments, sales, stockMovements }) {
           sum + (m.direction === "IN" ? Number(m.grams) : -Number(m.grams)),
         0,
       );
-  const monthLabel = (key) => {
-    if (!key) return "Unknown";
-    const [year, month] = key.split("-");
-    return new Date(Number(year), Number(month) - 1, 1).toLocaleDateString(
-      "en-IN",
-      { month: "long", year: "numeric" },
-    );
-  };
-  const monthKeys = [
-    ...new Set(
-      [
-        ...payments.map((p) => p.date?.slice(0, 7)),
-        ...sales.map((s) => s.date?.slice(0, 7)),
-      ].filter(Boolean),
-    ),
-  ]
-    .sort()
-    .reverse();
-  const monthlyRows = monthKeys.map((key) => {
-    const monthPayments = payments.filter((p) => p.date?.startsWith(key));
-    const monthSales = sales.filter((s) => s.date?.startsWith(key));
-    return {
-      key,
-      label: monthLabel(key),
-      collection: monthPayments.reduce((sum, p) => sum + Number(p.amount), 0),
-      sales: monthSales.reduce((sum, s) => sum + Number(s.amount), 0),
-      chit: monthSales.reduce((sum, s) => sum + Number(s.chitUsed || 0), 0),
-      receipts: monthPayments.length,
-      invoices: monthSales.length,
-    };
-  });
   const balances = customers
     .map((c) => ({
       ...c,
@@ -2813,24 +3036,39 @@ function ReportsPage({ customers, payments, sales, stockMovements }) {
           <h2>Business reports</h2>
           <p>
             View chit collections, jewellery sales and stock separately. Filter
-            by month to review business activity.
+            by a date range to review business activity.
           </p>
         </div>
-        <div className="d-flex align-items-center gap-2">
-          <label className="form-label mb-0">Period</label>
-          <select
-            className="form-select"
-            style={{ minWidth: 190 }}
-            value={selectedMonth}
-            onChange={(e) => setSelectedMonth(e.target.value)}
+        <div className="d-flex align-items-end gap-2 flex-wrap">
+          <div>
+            <label className="form-label mb-1">From date</label>
+            <input
+              type="date"
+              className="form-control"
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="form-label mb-1">To date</label>
+            <input
+              type="date"
+              className="form-control"
+              value={toDate}
+              min={fromDate || undefined}
+              onChange={(e) => setToDate(e.target.value)}
+            />
+          </div>
+          <button
+            className="btn btn-light"
+            type="button"
+            onClick={() => {
+              setFromDate("");
+              setToDate("");
+            }}
           >
-            <option value="all">All time</option>
-            {availableMonths.map((m) => (
-              <option key={m} value={m}>
-                {monthLabel(m)}
-              </option>
-            ))}
-          </select>
+            Clear dates
+          </button>
         </div>
       </div>
       <div className="stats-grid">
@@ -2866,48 +3104,22 @@ function ReportsPage({ customers, payments, sales, stockMovements }) {
       <section className="panel">
         <div className="panel-head">
           <div>
-            <h3>Month-wise collection and sales</h3>
-            <p>
-              Collection is chit money received; sales includes both chit and
-              walk-in customers.
-            </p>
+            <h3>Selected date range</h3>
+            <p>Transactions included in the totals above.</p>
           </div>
-          <span className="result-count">{monthlyRows.length} months</span>
+          <span className="result-count">
+            {filteredPayments.length + filteredSales.length} transactions
+          </span>
         </div>
-        <div className="table-responsive">
-          <table className="table data-table">
-            <thead>
-              <tr>
-                <th>Month</th>
-                <th>Collection receipts</th>
-                <th>Chit collection</th>
-                <th>Sales invoices</th>
-                <th>Jewellery sales</th>
-                <th>Chit utilised</th>
-              </tr>
-            </thead>
-            <tbody>
-              {monthlyRows.map((row) => (
-                <tr key={row.key}>
-                  <td>
-                    <b>{row.label}</b>
-                  </td>
-                  <td>{row.receipts}</td>
-                  <td className="amount-cell">{money(row.collection)}</td>
-                  <td>{row.invoices}</td>
-                  <td className="amount-cell">{money(row.sales)}</td>
-                  <td>{money(row.chit)}</td>
-                </tr>
-              ))}
-              {!monthlyRows.length && (
-                <tr>
-                  <td colSpan="6" className="empty-state">
-                    No collection or sales transactions yet.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+        <div className="statement-summary">
+          <div className="summary-card">
+            <span>Collection receipts</span>
+            <strong>{filteredPayments.length}</strong>
+          </div>
+          <div className="summary-card">
+            <span>Sales invoices</span>
+            <strong>{filteredSales.length}</strong>
+          </div>
         </div>
       </section>
       <section className="panel">
